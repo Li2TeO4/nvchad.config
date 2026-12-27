@@ -56,19 +56,27 @@ local function column_wins(win)
   return out
 end
 
--- 所有列（用于「光标在堆叠列里」时的比例调整）
-local function all_columns()
+-- 顶部那一行（最小 row）的窗口，按 x 分组 = 各列
+-- （只取顶行，避免把底部 REPL/console 的窗口也当成独立列算进总和）
+local function top_columns()
+  local top_row = math.huge
+  for _, w in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+    if vim.api.nvim_win_get_config(w).relative == "" then
+      top_row = math.min(top_row, vim.api.nvim_win_get_position(w)[1])
+    end
+  end
   local map, order = {}, {}
   for _, w in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
-    local cfg = vim.api.nvim_win_get_config(w)
-    if cfg.relative == "" then
+    if vim.api.nvim_win_get_config(w).relative == "" then
       local p = vim.api.nvim_win_get_position(w)
-      local k = p[2] .. ":" .. vim.api.nvim_win_get_width(w)
-      if not map[k] then
-        map[k] = { wins = {} }
-        order[#order + 1] = map[k]
+      if p[1] == top_row then
+        local k = p[2]
+        if not map[k] then
+          map[k] = { wins = {} }
+          order[#order + 1] = map[k]
+        end
+        table.insert(map[k].wins, w)
       end
-      table.insert(map[k].wins, w)
     end
   end
   return order
@@ -191,6 +199,26 @@ end
 --------------------------------------------------------------------------------
 -- <A-r> / <A-S-r>
 --------------------------------------------------------------------------------
+-- 一旦用户用 <A-r> 调过含文件树的窗口比例，就长期禁止 nvim-tree 的自动 grow
+-- （否则它会在切换 buffer 时按内容/初始宽度把宽度改回去，包括 <A-S-r> 复位之后）
+local tree_locked = false
+
+local function tree_width_locked()
+  return tree_locked
+end
+
+local function lock_tree_if_in(units)
+  for _, u in ipairs(units) do
+    for _, w in ipairs(u.wins) do
+      if vim.api.nvim_win_is_valid(w)
+        and vim.bo[vim.api.nvim_win_get_buf(w)].filetype == "NvimTree" then
+        tree_locked = true
+        return
+      end
+    end
+  end
+end
+
 function M.cycle()
   local win = vim.api.nvim_get_current_win()
   local wins = row_wins(win)
@@ -205,17 +233,18 @@ function M.cycle()
     key = "row:" .. key_of(wins)
   else
     -- 只有自己：按「列」分组（堆叠列窗口共享列宽，如调试侧栏）
-    local cols = all_columns()
+    local cols = top_columns()
     if #cols <= 1 then
       notify("该窗口所在行没有其它同高度窗口，无需调整", vim.log.levels.INFO)
       return
     end
+    local cur_col = vim.api.nvim_win_get_position(win)[2]
     local cw = column_wins(win)
     units, key = {}, "col:" .. key_of(cw)
     for _, c in ipairs(cols) do
       local is_cursor = false
       for _, w in ipairs(c.wins) do
-        if w == win then
+        if vim.api.nvim_win_get_position(w)[2] == cur_col then
           is_cursor = true
         end
       end
@@ -227,6 +256,8 @@ function M.cycle()
     end)
   end
 
+  lock_tree_if_in(units)
+
   local cursor_idx = 1
   for i, u in ipairs(units) do
     if u.cursor then
@@ -236,9 +267,13 @@ function M.cycle()
 
   local st = rows[key]
   if not st then
-    st = { widths = {}, level = 0 }
+    st = { widths = {}, level = 0, wins = {}, units = {} }
     for i, u in ipairs(units) do
       st.widths[i] = u.width
+      st.units[i] = u.wins
+      for _, w in ipairs(u.wins) do
+        st.wins[#st.wins + 1] = w
+      end
     end
     rows[key] = st
   end
@@ -265,50 +300,28 @@ end
 
 function M.reset()
   local restored = 0
-  for key, st in pairs(rows) do
-    -- 从 key 还原窗口列表
-    local wins = {}
-    for _, id in ipairs(vim.split(key:gsub("^%a+:", ""), ",")) do
-      local n = tonumber(id)
-      if n and vim.api.nvim_win_is_valid(n) then
-        wins[#wins + 1] = n
+  for _, st in pairs(rows) do
+    local units = {}
+    for i, uwins in ipairs(st.units or {}) do
+      local alive = {}
+      for _, w in ipairs(uwins) do
+        if vim.api.nvim_win_is_valid(w) then
+          alive[#alive + 1] = w
+        end
+      end
+      if #alive > 0 then
+        units[#units + 1] = { wins = alive, width = vim.api.nvim_win_get_width(alive[1]) }
       end
     end
-    if #wins > 0 then
-      local units = {}
-      local i = 0
-      if key:sub(1, 4) == "row:" then
-        for _, w in ipairs(wins) do
-          i = i + 1
-          units[i] = { wins = { w }, width = vim.api.nvim_win_get_width(w) }
-        end
-      else
-        -- 列模式：用其中一个窗口的 x 范围拼出所有真实列
-        local cols = all_columns()
-        for _, c in ipairs(cols) do
-          units[#units + 1] = { wins = c.wins, width = vim.api.nvim_win_get_width(c.wins[1]) }
-        end
-        if #units == #st.widths then
-          -- 与记录一致才恢复
-          apply_units(units, st.widths)
-          restored = restored + 1
-        end
-        st.level = 0
-        goto continue
+    if #units == #st.widths and #units > 0 then
+      local widths = {}
+      for i = 1, #units do
+        widths[i] = st.widths[i] or units[i].width
       end
-      local ok = true
-      for j = 1, #units do
-        if not st.widths[j] then
-          ok = false
-        end
-      end
-      if ok and #units == #st.widths then
-        apply_units(units, st.widths)
-        restored = restored + 1
-      end
+      apply_units(units, widths)
+      restored = restored + 1
     end
     st.level = 0
-    ::continue::
   end
   rows = {}
   if restored == 0 then
@@ -321,6 +334,13 @@ end
 --------------------------------------------------------------------------------
 -- 文件树：固定在代码区左侧（调试侧栏｜文件树｜代码）
 --------------------------------------------------------------------------------
+local function is_dapui_win(win)
+  if not vim.api.nvim_win_is_valid(win) then
+    return false
+  end
+  return vim.bo[vim.api.nvim_win_get_buf(win)].filetype:match "^dapui_" ~= nil
+end
+
 local function dapui_left_open()
   for _, w in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
     local ft = vim.bo[vim.api.nvim_win_get_buf(w)].filetype
@@ -334,26 +354,102 @@ local function dapui_left_open()
   return false
 end
 
+-- 调试侧栏右侧的「代码窗口」：右侧区域里最上面的非 dapui / 非文件树窗口
+local function code_window()
+  local best, best_row = nil, math.huge
+  for _, w in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+    local cfg = vim.api.nvim_win_get_config(w)
+    if cfg.relative == "" and not is_dapui_win(w) then
+      local ft = vim.bo[vim.api.nvim_win_get_buf(w)].filetype
+      if ft ~= "NvimTree" then
+        local row = vim.api.nvim_win_get_position(w)[1]
+        if row < best_row then
+          best, best_row = w, row
+        end
+      end
+    end
+  end
+  return best
+end
+
+-- nvim-tree 打开后默认 wincmd H 挪到最左（于是插到调试侧栏左边，把侧栏挤右）。
+-- 调试侧栏开着时我们让它保持 :vsp 的原始位置（= 代码区左边、侧栏右侧），只做 resize。
+-- 用户用 <A-r> 调过比例的行，不要让 nvim-tree 的「按内容自动 grow」把宽度改回去
+-- （update_focused_file 在切到别的 buffer 时会触发 find-file → draw → grow → resize）
+local grow_patched = false
+local function patch_grow()
+  if grow_patched then
+    return
+  end
+  local ok, view = pcall(require, "nvim-tree.view")
+  if not ok or type(view.grow_from_content) ~= "function" then
+    return
+  end
+  grow_patched = true
+  local orig = view.grow_from_content
+  view.grow_from_content = function(...)
+    if tree_width_locked() then
+      return
+    end
+    return orig(...)
+  end
+end
+
+local reposition_patched = false
+local function patch_reposition()
+  if reposition_patched then
+    return
+  end
+  local ok, view = pcall(require, "nvim-tree.view")
+  if not ok or type(view.reposition_window) ~= "function" then
+    return
+  end
+  reposition_patched = true
+  local orig = view.reposition_window
+  view.reposition_window = function(...)
+    if dapui_left_open() then
+      if view.resize then
+        pcall(view.resize)
+      end
+      return
+    end
+    return orig(...)
+  end
+end
+
 function M.toggle_tree()
   local ok, api = pcall(require, "nvim-tree.api")
   if not ok then
     return
   end
-  local opening = not api.tree.is_visible()
-  if not opening then
+  if api.tree.is_visible() then
     api.tree.toggle()
     return
   end
 
-  local dapui_ok, dapui = pcall(require, "dapui")
-  if dapui_ok and dapui_left_open() then
-    -- 先关左侧栏 → 树开在最左 → 再把左侧栏开回来（topleft vsplit，于是回到最左）
-    pcall(dapui.close, { layout = 1 })
-    api.tree.toggle()
-    pcall(dapui.open, { layout = 1 })
-  else
-    api.tree.toggle()
+  patch_grow()
+  if dapui_left_open() then
+    patch_reposition()
+    -- 光标在侧栏/底部面板里时先移到代码窗口，这样 vsplit 的位置才是「代码区左侧」
+    local win = vim.api.nvim_get_current_win()
+    if is_dapui_win(win) then
+      local code = code_window()
+      if code then
+        vim.api.nvim_set_current_win(code)
+      end
+    end
+    -- 新窗口放到当前窗口左边（splitright=false）
+    local splitright = vim.opt.splitright:get()
+    vim.opt.splitright = false
+    local ok_toggle, err = pcall(api.tree.toggle)
+    vim.opt.splitright = splitright
+    if not ok_toggle then
+      notify("打开文件树失败：" .. tostring(err), vim.log.levels.WARN)
+    end
+    return
   end
+
+  api.tree.toggle()
 end
 
 function M.focus_tree()
@@ -380,13 +476,6 @@ local function setup_dapui_win(win)
   end
   -- 侧栏窗口固定宽度：开合文件树、调整右侧比例时不被连带缩放
   vim.wo[win].winfixwidth = true
-end
-
-local function is_dapui_win(win)
-  if not vim.api.nvim_win_is_valid(win) then
-    return false
-  end
-  return vim.bo[vim.api.nvim_win_get_buf(win)].filetype:match "^dapui_" ~= nil
 end
 
 -- dap-ui 的左侧布局窗口（col == 0 且是 dapui_ 窗口）
