@@ -276,6 +276,9 @@ int data;   （visual 选 " data"）     // <leader>/ → int/* data*/;  → 再
   （`VeryLazy`）检查并在后台补齐缺失工具，列表仍是单一来源（`plugins/init.lua` 的 mason opts）。
 - 新增语言：① 在 `lua/configs/lspconfig.lua` 的 `vim.lsp.enable({...})` 里加**服务器名**；
   ② 在 `plugins/init.lua` 的 mason `ensure_installed` 里加**Mason 包名**（下次启动自动安装）。
+- ⚠ 如需给某个服务器设置 `cmd` / `settings`，用 `vim.lsp.config(服务器名, {...})` 写在
+  `vim.lsp.enable({...})` **之前**。`enable` 会立刻为当前已打开的 buffer 启动服务器，
+  写在它后面的配置不会作用于本次启动（clangd 的 `--log=error`、harper_ls 的 settings 都踩过这个坑）。
 
 ### 6.4 clangd 特别说明
 
@@ -285,9 +288,14 @@ clangd 依赖 `compile_commands.json` 才能正确解析头文件路径：
 
 ---
 
-## 7. 补全（nvim-cmp + LuaSnip + autopairs）
+## 7. 补全（blink.cmp + LuaSnip + autopairs）
 
-- 输入时自动弹出补全菜单，来源：LSP、buffer、路径、Lua API、snippets。
+- NvChad v2.5 上游已把补全从 nvim-cmp 换成 **blink.cmp**（旧的 `nvchad.configs.cmp` 已不可用）；
+  旧的 nvim-cmp 配置已从 `lua/plugins/init.lua` 移除。
+- 输入时自动弹出补全菜单，来源：LSP、snippets、buffer、路径。
+- 默认 `fuzzy.implementation = "prefer_rust"`；模糊匹配库缺失/未下载完时会自动退回 Lua 实现。
+- 键位在 `lua/plugins/init.lua` 的 `saghen/blink.cmp` spec 里覆盖，尽量保持原先 nvim-cmp 的习惯：
+  Tab 是“确认当前项”（NvChad 新默认是“选下一项”），并保留 `<A-j>/<A-k>`。
 - `()[]{}""''` 等自动配对（autopairs）。
 
 | 按键 | 功能 |

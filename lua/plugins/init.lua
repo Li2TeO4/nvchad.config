@@ -132,48 +132,49 @@ return {
 },
 
 	{
-	  "hrsh7th/nvim-cmp",
-	  opts = function()
-	    local cmp = require "cmp"
-	    local conf = require "nvchad.configs.cmp" -- 加载 NvChad 默认配置
+	  "saghen/blink.cmp",
+	  -- NvChad v2.5 已把补全从 nvim-cmp 换成 blink.cmp，
+	  -- 旧的 nvim-cmp 配置（以及 nvchad.configs.cmp）已不会再被加载。
+	  -- 这里把原先的 Tab / S-Tab / Alt-j,k 键位行为搬过来：
+	  -- NvChad 默认的 <Tab> 是“选下一项”，原先则是“直接确认当前项”。
+	  opts = function(_, opts)
+	    local luasnip = require "luasnip"
 
-    -- 在 NvChad 默认 cmp 配置基础上覆盖补全键位（说明见下方 1-4）
-    conf.mapping = cmp.mapping.preset.insert {
-      -- 1. 回车确认补全
-      ["<CR>"] = cmp.mapping.confirm { select = true },
+	    opts.keymap["<CR>"] = { "accept", "fallback" }
 
-      -- 2. Tab：补全菜单可见时确认；确认后/展开 snippet 后跳到下一个占位符
-      ["<Tab>"] = cmp.mapping(function(fallback)
-        if cmp.visible() then
-          cmp.confirm { select = true }
-        elseif require("luasnip").expand_or_jumpable() then
-          require("luasnip").expand_or_jump()
-        else
-          fallback()
-        end
-      end, { "i", "s" }),
+	    -- Tab：补全菜单可见时确认当前项；否则展开/跳转 snippet；都没有则交给默认 Tab
+	    opts.keymap["<Tab>"] = {
+	      function(cmp)
+	        if cmp.is_visible() then
+	          return cmp.select_and_accept()
+	        end
+	        if luasnip.expand_or_jumpable() then
+	          luasnip.expand_or_jump()
+	          return true
+	        end
+	      end,
+	      "snippet_forward",
+	      "fallback",
+	    }
 
-      -- 3. Shift+Tab：跳到上一个 snippet 占位符
-      ["<S-Tab>"] = cmp.mapping(function(fallback)
-        if cmp.visible() then
-          cmp.select_prev_item()
-        elseif require("luasnip").jumpable(-1) then
-          require("luasnip").jump(-1)
-        else
-          fallback()
-        end
-      end, { "i", "s" }),
+	    -- Shift+Tab：菜单可见时选上一项；否则回退一个 snippet 占位符
+	    opts.keymap["<S-Tab>"] = {
+	      function(cmp)
+	        if cmp.is_visible() then
+	          return cmp.select_prev()
+	        end
+	        if luasnip.jumpable(-1) then
+	          luasnip.jump(-1)
+	          return true
+	        end
+	      end,
+	      "snippet_backward",
+	      "fallback",
+	    }
 
-      -- 4. 使用 Alt + j/k 上下选择
-      ["<A-j>"] = cmp.mapping.select_next_item(),
-      ["<A-k>"] = cmp.mapping.select_prev_item(),
-
-      -- 保留原有的上下箭头或 Ctrl-n/p 支持（可选）
-      ["<C-p>"] = cmp.mapping.select_prev_item(),
-      ["<C-n>"] = cmp.mapping.select_next_item(),
-    }
-
-	    return conf
+	    -- Alt+j/k 上下选择候选（<C-n>/<C-p> 仍由 blink 的 default 预设提供）
+	    opts.keymap["<A-j>"] = { "select_next", "fallback" }
+	    opts.keymap["<A-k>"] = { "select_prev", "fallback" }
 	  end,
 	},
 	  {
