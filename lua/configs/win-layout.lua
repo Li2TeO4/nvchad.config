@@ -219,18 +219,104 @@ local function lock_tree_if_in(units)
   end
 end
 
+-- 单元签名：一行/一列里的窗口 filetype（窗口重建后不变，用它当 key 更稳）
+local function sig_of(w)
+  if not vim.api.nvim_win_is_valid(w) then return "?" end
+  return vim.bo[vim.api.nvim_win_get_buf(w)].filetype
+end
+
+-- 根据「模式 + 各单元签名」在当前布局里找回对应单元（窗口可能被重建过）
+local function resolve_units(mode, sigs)
+  local wins = {}
+  for _, w in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+    if vim.api.nvim_win_get_config(w).relative == "" then
+      wins[#wins + 1] = w
+    end
+  end
+  local out = {}
+  if mode == "row" then
+    local top1, h1
+    for _, s in ipairs(sigs) do
+      local found
+      for _, w in ipairs(wins) do
+        if sig_of(w) == s then
+          local p = vim.api.nvim_win_get_position(w)
+          local h = vim.api.nvim_win_get_height(w)
+          if top1 == nil then
+            top1, h1 = p[1], h
+          end
+          if p[1] == top1 and h == h1 then
+            found = w
+            break
+          end
+        end
+      end
+      if not found then return nil end
+      out[#out + 1] = { wins = { found }, width = vim.api.nvim_win_get_width(found) }
+    end
+    return out
+  elseif mode == "col" then
+    local cols = top_columns()
+    for _, s in ipairs(sigs) do
+      local found
+      for _, c in ipairs(cols) do
+        if sig_of(c.wins[1]) == s then
+          found = c
+          break
+        end
+      end
+      if not found then return nil end
+      out[#out + 1] = { wins = found.wins, width = vim.api.nvim_win_get_width(found.wins[1]) }
+    end
+    return out
+  end
+  return nil
+end
+
+-- 把某个状态按当前 level 应用到（可能是重建后的）新窗口上
+local function apply_level(st, units)
+  if not units then return false end
+  local widths = {}
+  if st.level == 0 then
+    for i, u in ipairs(units) do
+      widths[i] = st.widths[i] or u.width
+    end
+  else
+    -- compute_targets 需要 cursor 单元下标；重建后按 widths 快照中最宽的那个当它不合适，
+    -- 这里直接用快照里上次的 cursor_idx
+    widths = compute_targets(units, st.cursor_idx or 1, LEVEL_RATIO[st.level]) or {}
+  end
+  if #widths == #units then
+    apply_units(units, widths)
+    return true
+  end
+  return false
+end
+
+-- 窗口布局发生变化（文件树开合、调试启停、新开窗口）后，把已有的比例状态重新应用到新窗口
+function M.reapply()
+  for _, st in pairs(rows) do
+    if st.level and st.level ~= 0 then
+      local units = resolve_units(st.mode, st.sigs)
+      if units then
+        apply_level(st, units)
+      end
+    end
+  end
+end
+
 function M.cycle()
   local win = vim.api.nvim_get_current_win()
   local wins = row_wins(win)
 
-  local units, key
+  local units, mode, sigs
   if #wins > 1 then
     -- 同一行的同高度窗口：每个窗口一个单元
-    units = {}
+    units, mode, sigs = {}, "row", {}
     for _, w in ipairs(wins) do
       units[#units + 1] = { wins = { w }, width = vim.api.nvim_win_get_width(w), cursor = w == win }
+      sigs[#sigs + 1] = sig_of(w)
     end
-    key = "row:" .. key_of(wins)
   else
     -- 只有自己：按「列」分组（堆叠列窗口共享列宽，如调试侧栏）
     local cols = top_columns()
@@ -239,8 +325,7 @@ function M.cycle()
       return
     end
     local cur_col = vim.api.nvim_win_get_position(win)[2]
-    local cw = column_wins(win)
-    units, key = {}, "col:" .. key_of(cw)
+    units, mode, sigs = {}, "col", {}
     for _, c in ipairs(cols) do
       local is_cursor = false
       for _, w in ipairs(c.wins) do
@@ -250,10 +335,13 @@ function M.cycle()
       end
       units[#units + 1] = { wins = c.wins, width = vim.api.nvim_win_get_width(c.wins[1]), cursor = is_cursor }
     end
-    -- 排序保证 key 稳定
     table.sort(units, function(a, b)
       return a.wins[1] < b.wins[1]
     end)
+    sigs = {}
+    for _, u in ipairs(units) do
+      sigs[#sigs + 1] = sig_of(u.wins[1])
+    end
   end
 
   lock_tree_if_in(units)
@@ -265,18 +353,16 @@ function M.cycle()
     end
   end
 
+  local key = mode .. "|" .. table.concat(sigs, "|")
   local st = rows[key]
   if not st then
-    st = { widths = {}, level = 0, wins = {}, units = {} }
+    st = { mode = mode, sigs = sigs, widths = {}, level = 0, cursor_idx = cursor_idx }
     for i, u in ipairs(units) do
       st.widths[i] = u.width
-      st.units[i] = u.wins
-      for _, w in ipairs(u.wins) do
-        st.wins[#st.wins + 1] = w
-      end
     end
     rows[key] = st
   end
+  st.cursor_idx = cursor_idx
 
   st.level = (st.level + 1) % 3
 
@@ -298,37 +384,50 @@ function M.cycle()
   notify(("窗口比例：%s"):format(st.level == 1 and "1/2" or "2/3"), vim.log.levels.INFO)
 end
 
+-- <A-S-r>：重建式彻底重置
+-- 不依赖保存的快照：关掉文件树/调试侧栏再按默认参数重新打开，剩下的窗口用 wincmd =
 function M.reset()
-  local restored = 0
-  for _, st in pairs(rows) do
-    local units = {}
-    for i, uwins in ipairs(st.units or {}) do
-      local alive = {}
-      for _, w in ipairs(uwins) do
-        if vim.api.nvim_win_is_valid(w) then
-          alive[#alive + 1] = w
-        end
-      end
-      if #alive > 0 then
-        units[#units + 1] = { wins = alive, width = vim.api.nvim_win_get_width(alive[1]) }
-      end
-    end
-    if #units == #st.widths and #units > 0 then
-      local widths = {}
-      for i = 1, #units do
-        widths[i] = st.widths[i] or units[i].width
-      end
-      apply_units(units, widths)
-      restored = restored + 1
-    end
-    st.level = 0
-  end
   rows = {}
-  if restored == 0 then
-    notify("没有可恢复的窗口比例", vim.log.levels.INFO)
-  else
-    notify("已恢复全部窗口的初始宽度", vim.log.levels.INFO)
+  local api_ok, api = pcall(require, "nvim-tree.api")
+  local tree_was_open = api_ok and api.tree.is_visible()
+  local has_dapui = false
+  for _, w in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+    if vim.bo[vim.api.nvim_win_get_buf(w)].filetype:match "^dap" then
+      has_dapui = true
+      break
+    end
   end
+
+  if api_ok and tree_was_open then
+    api.tree.close()
+  end
+  if has_dapui then
+    local dapui_ok, dapui = pcall(require, "dapui")
+    if dapui_ok then
+      pcall(dapui.close)
+      pcall(dapui.open, { reset = true })
+    end
+  end
+  if has_dapui then
+    local cols = vim.opt.columns:get()
+    local target = math.floor(cols * 0.33) -- 与 dap-ui 的 size=0.33 一致
+    for _, w in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+      local ft = vim.bo[vim.api.nvim_win_get_buf(w)].filetype
+      if ft:match "^dapui_" and vim.api.nvim_win_get_config(w).relative == ""
+        and vim.api.nvim_win_get_position(w)[2] == 0 then
+        pcall(vim.api.nvim_win_set_width, w, target)
+      end
+    end
+  end
+  if api_ok and tree_was_open then
+    vim.schedule(function()
+      M.toggle_tree()
+      vim.cmd("wincmd =")
+    end)
+  else
+    vim.cmd("wincmd =")
+  end
+  notify("已重置所有窗口布局", vim.log.levels.INFO)
 end
 
 --------------------------------------------------------------------------------
@@ -523,6 +622,21 @@ function M.setup()
           end
         end
       end
+    end,
+  })
+
+  -- 窗口增减（开合文件树、启停调试）后把已设置的比例重新应用回去
+  local reapply_timer = nil
+  vim.api.nvim_create_autocmd("WinNew", {
+    group = vim.api.nvim_create_augroup("WinLayoutReapply", { clear = true }),
+    callback = function()
+      if reapply_timer then
+        reapply_timer:stop()
+      end
+      reapply_timer = vim.uv.new_timer()
+      reapply_timer:start(80, 0, vim.schedule_wrap(function()
+        pcall(M.reapply)
+      end))
     end,
   })
 
