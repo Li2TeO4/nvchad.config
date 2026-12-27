@@ -8,6 +8,24 @@ vim.api.nvim_create_autocmd("User", {
   callback = function()
     -- 重新编译并加载所有 base46 高亮（包含 hl_add）
     require("base46").load_all_highlights()
+    -- tabufline 背景透明（那条顶部栏不要黑底）：
+    -- base46 的 tbline 编译缓存可能没跟上 hl_override，这里直接按「保留 fg、去掉 bg」强制。
+    for _, name in ipairs({
+      "Tabline",
+      "TbFill",
+      "TbBufOn",
+      "TbBufOff",
+      "TbBufOnModified",
+      "TbBufOffModified",
+      "TbBufOnClose",
+      "TbBufOffClose",
+    }) do
+      local hl = vim.api.nvim_get_hl(0, { name = name, link = false })
+      if next(hl) ~= nil then
+        hl.bg = nil
+        vim.api.nvim_set_hl(0, name, hl)
+      end
+    end
   end,
 })
 
