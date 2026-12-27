@@ -28,7 +28,7 @@ dapui.setup({
         { id = "stacks",      size = 0.25 },
         { id = "watches",     size = 0.25 },
       },
-      size     = 40,   -- 列宽（字符数）
+      size     = 0.33, -- 占窗口宽度的 1/3（dap-ui 对 <1 的数按比例处理）
       position = "left",
     },
     {

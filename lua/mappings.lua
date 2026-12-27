@@ -18,3 +18,8 @@ end, { desc = "文件树行号开关（绝对 + 相对）" })
 -- 所以只能在这里覆盖。
 -- 逻辑见 lua/configs/c-comment.lua（非 c/cpp 自动回落到 Comment.nvim）
 require("configs.c-comment").setup()
+
+-- 窗口布局：文件树固定在代码区左侧（调试侧栏｜文件树｜代码）、
+-- <A-r> 循环调整同高度窗口比例、<A-S-r> 恢复初始布局
+-- 必须写在 require "nvchad.mappings" 之后，覆盖 NvChad 默认的 <C-n> / <leader>e
+require("configs.win-layout").setup()

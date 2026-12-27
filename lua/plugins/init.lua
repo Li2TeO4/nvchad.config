@@ -41,6 +41,7 @@ return {
        },
        number = false,         -- 默认不显示行号；<leader>n 运行时开关（见 configs/nvimtree.lua）
        relativenumber = false, -- 同上，一次性同时开关两个
+       preserve_window_proportions = true, -- 默认 false 会 wincmd = 把所有窗口等分（调试时反复开树会把代码区挤没）
       },
     },
     config = function(_, opts)
