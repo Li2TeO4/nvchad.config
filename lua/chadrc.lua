@@ -45,7 +45,9 @@ M.nvdash = { load_on_startup = true }
 
 M.ui = {
   tabufline = {
-    lazyload = false
+    -- 关掉顶部 tabufline（那条黑条）：NvChad 在 lazyload=false 时会直接 showtabline=2，
+    -- 一启动就多出一条 buffer 栏。关掉后用 nvim 自带的 tabline（只在多 tab 时出现）。
+    enabled = false,
   }
 }
 
