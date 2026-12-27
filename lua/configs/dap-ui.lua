@@ -42,7 +42,8 @@ dapui.setup({
   },
   controls = {
     -- 在底部 REPL 面板显示控制按钮
-    enabled = true,
+    -- 关掉：这些按钮是通过 winbar 画的，会在窗口顶部多出一条黑条（见 issue）
+    enabled = false,
     element = "repl",
     icons = {
       pause         = "⏸",
